@@ -83,3 +83,24 @@ Representative API routes:
 - `GET api/live/{camera_id}`, `GET api/diagnostics`, `PUT api/preferences`
 
 The integration listener exposes only status and camera actions, not files or diagnostics. Future schema changes should bump the app version and provide a database migration before deployment.
+
+## Container capabilities
+
+Supervisor 2026.12 stops granting `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and `SETFCAP` to app containers on new installations unless the app lists them in `privileged`, and applies that to all installations no later than Supervisor 2027.05 (developer blog, "Apps will lose four default Linux capabilities", 2026-11-06). The app requests none of them and `viofo_workbench/config.yaml` is unchanged: the audit of 2026-12-03 found nothing that needs one. The app ships no `apparmor.txt`, so the evidence is the source and the Dockerfile.
+
+| Capability | Result | Evidence |
+|---|---|---|
+| `NET_RAW` | Not needed | Camera reads and transfers use `aiohttp` HTTP (`app/camera.py`); live view runs FFmpeg with `-rtsp_transport tcp` (`app/server.py`). No `socket` import, raw or packet socket, or ping anywhere under `viofo_workbench/app/`. |
+| `MKNOD` | Not needed | No `mknod` in the Dockerfile or source; subprocesses are only `ffmpeg`, `ffprobe` and `exiftool`. |
+| `AUDIT_WRITE` | Not needed | No `sshd`, `su`, `login` or PAM; the container runs `python -m app.server` directly. |
+| `SETFCAP` | Not needed | No `setcap` in the Dockerfile; it installs only `ffmpeg`, `libimage-exiftool-perl`, `fonts-dejavu-core` and `ca-certificates` with `--no-install-recommends`, and not `iputils-ping`. |
+
+The multicast plugin deprecation (developer blog, "The multicast plugin is being deprecated", 2026-11-17) does not apply. Cameras are reached at a configured literal RFC1918 IPv4 address (`local_address` in `app/core.py`); there is no mDNS, SSDP or multicast discovery.
+
+Not verified: file capabilities on binaries in the built image. Debian packages can set one in a maintainer script; none of the installed packages is known to, but the image was not inspected. The device test settles it. It has not been run.
+
+1. Run `ha supervisor options --feature-flag app_drop_net_raw=true --feature-flag app_reduced_capabilities=true` (Supervisor 2026.09.3 or newer, `ha` CLI 5.1.0 or newer) and confirm both flags with `ha supervisor info`.
+2. Restart the app.
+3. In the container, `grep CapBnd /proc/1/status` should print `00000000000405fb`, the post's value for an app that requests nothing, which this app does. Bits 13 (`NET_RAW`), 27 (`MKNOD`), 29 (`AUDIT_WRITE`) and 31 (`SETFCAP`) must be clear.
+4. Inspect a camera, list files, transfer one recording, open live view and run one export, watching the log for `Operation not permitted`.
+5. To go back, set both flags to `false` and restart the app.
